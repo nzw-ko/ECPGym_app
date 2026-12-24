@@ -278,7 +278,7 @@ function setReady(ok) {
 function fail(message) {
   $("error").textContent = message;
   const details = $("form").querySelector("details");
-  if (details && !details.open && !/奥行きが足りません|hook_count/.test(message))
+  if (details && !details.open && !/(奥行き|幅)が足りません|hook_count/.test(message))
     $("error").append(el("button", { type: "button", textContent: "詳細パラメータを表示", onclick: e => { details.open = true; e.target.remove(); } }));
   $("error").hidden = false;
   $("canvas").classList.add("stale");
