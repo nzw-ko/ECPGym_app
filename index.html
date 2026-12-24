@@ -200,22 +200,19 @@ function applyThickness() {
   for (const k of s.keep_gap) setAuto(k, text ? round(original(k) + Math.max(0, t - Math.max(...keys.map(original)))) : original(k));
 }
 
-// ひな形の両端の余白を保って等間隔に並べる。入りきらないときは端へ広げる
+// 決まった間隔 (hook_pitch) で並べる。全体の中央はひな形の余白から決め、はみ出すときは端までずらす
 function hookPositions(n, depth) {
-  const h = preset.simple.hooks, d0 = original(h.depth), shift = d => h.centered ? d / 2 : 0;
+  const h = preset.simple.hooks, pitch = preset.hook_pitch, d0 = original(h.depth), shift = d => h.centered ? d / 2 : 0;
   const old = original(h.key).map(y => y + shift(d0));
   if (n === old.length && depth === d0) return original(h.key);
   if (n === 0) return [];
   const front = old.length ? Math.min(...old) : d0 / 4, back = old.length ? d0 - Math.max(...old) : d0 / 4;
-  const dia = +$("p_" + h.dia).value, edge = dia / 2 + 0.1, need = (n - 1) * (dia + 1);
-  const lo = Math.min(front, edge), hi = depth - (h.fixed_back ? back : Math.min(back, edge));
-  if (!(hi - lo >= need)) throw Error(`奥行き ${depth} mm には掛け具を ${n} 個並べられません。個数を減らすか、奥行きを大きくしてください。`);
-  let a = front, b = depth - back;
-  if (n === 1 || b - a < need) {
-    const mid = Math.max(lo + need / 2, Math.min(hi - need / 2, (a + b) / 2));
-    a = mid - need / 2; b = mid + need / 2;
-  }
-  return Array.from({ length: n }, (_, i) => round((n === 1 ? a : a + (b - a) * i / (n - 1)) - shift(depth)));
+  const edge = +$("p_" + h.dia).value / 2 + 0.1, need = (n - 1) * pitch;
+  const lo = Math.min(front, edge), end = h.fixed_back ? back : Math.min(back, edge);
+  if (!(depth - end - lo >= need - 1e-9)) throw Error(`掛け具 ${n} 個 (間隔 ${pitch} mm) には、奥行きが ${Math.ceil((lo + need + end) * 10 - 1e-6) / 10} mm 以上必要です。個数を減らすか、奥行きを大きくしてください。`);
+  const mid = Math.max(lo + need / 2, Math.min(depth - end - need / 2, (front + depth - back) / 2));
+  const first = round(mid - need / 2 - shift(depth));
+  return Array.from({ length: n }, (_, i) => round(first + i * pitch));
 }
 
 function applyHooks(set) {
@@ -270,7 +267,7 @@ function showPreset(p) {
     $("form").replaceChildren(
       section("寸法 (mm)", [...[...main].map(([key, text]) => row(itemOf(key), text)),
         extra("s_thickness", "厚さ (全部分共通)", { step: "any", placeholder: "部分別", title: "空欄のときは、部分ごとにひな形の厚さを使います" }),
-        extra("s_hooks", "掛け具の個数 (片側)", { step: "1", min: "0" })]),
+        extra("s_hooks", `掛け具の個数 (片側、${p.hook_pitch} mm 間隔)`, { step: "1", min: "0" })]),
       el("details", { open }, el("summary", { id: "more" }), ...groups));
     syncSimple();
   } else $("form").replaceChildren(...groups);
