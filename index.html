@@ -163,7 +163,6 @@ const items = () => preset.groups.flatMap(g => g.items);
 const inputOf = it => $("p_" + it.key);
 
 function readValues() {
-  if (simpleError) throw Error(simpleError);
   const values = { model: preset.model };
   for (const it of items()) values[it.key] = readItem(inputOf(it), it);
   return values;
@@ -177,13 +176,13 @@ function markChanges() {
     any ||= changed;
     if (changed && inputOf(it).closest("details")) hidden++;
   }
-  $("reset").disabled = !any && !simpleError;
+  $("reset").disabled = !any;
   if ($("more")) $("more").textContent = "詳細パラメータ" + (hidden ? ` (${hidden} 件変更)` : "");
 }
 
-// ---------------------------------------------------------------- まとめて変える項目 (厚さ・掛け具の個数)
+// ---------------------------------------------------------------- まとめて変える項目 (厚さ)
 // 実際の値はいつも詳細パラメータの欄にあり、ここではその欄を書き換える
-let simpleError = "", auto = {};
+let auto = {};
 const itemOf = key => items().find(it => it.key === key);
 const original = key => itemOf(key).value;
 const setValue = (key, v) => { auto[key] = $("p_" + key).value = format(itemOf(key).kind, v); };
@@ -200,46 +199,17 @@ function applyThickness() {
   for (const k of s.keep_gap) setAuto(k, text ? round(original(k) + Math.max(0, t - Math.max(...keys.map(original)))) : original(k));
 }
 
-// 決まった間隔 (hook_pitch) で並べる。全体の中央はひな形の余白から決め、はみ出すときは端までずらす
-function hookPositions(n, depth) {
-  const h = preset.simple.hooks, pitch = preset.hook_pitch, d0 = original(h.depth), shift = d => h.centered ? d / 2 : 0;
-  const old = original(h.key).map(y => y + shift(d0));
-  if (n === old.length && depth === d0) return original(h.key);
-  if (n === 0) return [];
-  const front = old.length ? Math.min(...old) : d0 / 4, back = old.length ? d0 - Math.max(...old) : d0 / 4;
-  const edge = +$("p_" + h.dia).value / 2 + 0.1, need = (n - 1) * pitch;
-  const lo = Math.min(front, edge), end = h.fixed_back ? back : Math.min(back, edge);
-  if (!(depth - end - lo >= need - 1e-9)) throw Error(`掛け具 ${n} 個 (間隔 ${pitch} mm) には、奥行きが ${Math.ceil((lo + need + end) * 10 - 1e-6) / 10} mm 以上必要です。個数を減らすか、奥行きを大きくしてください。`);
-  const mid = Math.max(lo + need / 2, Math.min(depth - end - need / 2, (front + depth - back) / 2));
-  const first = round(mid - need / 2 - shift(depth));
-  return Array.from({ length: n }, (_, i) => round(first + i * pitch));
-}
-
-function applyHooks(set) {
-  const h = preset.simple.hooks, text = $("s_hooks").value.trim(), n = text ? +text : original(h.key).length, depth = +$("p_" + h.depth).value;
-  if (!Number.isInteger(n) || n < 0) throw Error("掛け具の個数は 0 以上の整数にしてください。");
-  if (depth > 0) set(h.key, hookPositions(n, depth));
-}
-
-// 詳細パラメータの欄から「厚さ」と「個数」の表示を作る
+// 詳細パラメータの欄から「厚さ」の表示を作る
 function syncSimple(target) {
   const values = new Set(thicknessKeys().map(k => $("p_" + k).value));
   if (target?.id !== "s_thickness") $("s_thickness").value = values.size === 1 ? [...values][0] : "";
-  if (target?.id !== "s_hooks") $("s_hooks").value = numbers($("p_" + preset.simple.hooks.key).value).length;
-  for (const [id, keys] of [["s_thickness", thicknessKeys()], ["s_hooks", [preset.simple.hooks.key]]])
-    $(id).classList.toggle("changed", keys.some(k => $("p_" + k).value !== format(itemOf(k).kind, original(k))));
+  $("s_thickness").classList.toggle("changed", thicknessKeys().some(k => $("p_" + k).value !== format(itemOf(k).kind, original(k))));
 }
 
 function edited(target) {
   if (preset.simple) {
-    const h = preset.simple.hooks, hadError = simpleError;
-    simpleError = "";
-    try {
-      if (target.id === "s_thickness") applyThickness();
-      if (target.id === "s_hooks" || hadError) applyHooks(setValue);
-      else if (target.id === "p_" + h.depth || target.id === "p_" + h.dia) applyHooks(setAuto);
-    } catch (err) { simpleError = err.message; }
-    if (!simpleError) syncSimple(target);
+    if (target.id === "s_thickness") applyThickness();
+    syncSimple(target);
   }
   changed();
 }
@@ -248,7 +218,7 @@ function showPreset(p) {
   preset = p;
   fitNext = true;
   $("name").value = p.name;
-  simpleError = ""; auto = {};
+  auto = {};
   const row = (it, text) => {
     const id = "p_" + it.key, value = format(it.kind, it.value);
     const input = it.kind === "holes" ? el("textarea", { id, value, rows: 2, placeholder: "x, y, 直径 (1行に1つ)" })
@@ -262,12 +232,11 @@ function showPreset(p) {
   const main = new Map(p.simple?.main);
   const groups = p.groups.map(g => section(g.title, g.items.filter(it => !main.has(it.key)).map(it => row(it)))).filter(s => s.children.length > 1);
   if (p.simple) {
-    const extra = (id, text, props) => el("label", { className: "row", htmlFor: id }, el("span", { textContent: text }), el("input", { id, type: "number", ...props }));
+    const thickness = text => el("label", { className: "row", htmlFor: "s_thickness" }, el("span", { textContent: text }),
+      el("input", { id: "s_thickness", type: "number", step: "any", placeholder: "部分別", title: "空欄のときは、部分ごとにひな形の厚さを使います" }));
     const open = $("form").querySelector("details")?.open ?? false;
     $("form").replaceChildren(
-      section("寸法 (mm)", [...[...main].map(([key, text]) => row(itemOf(key), text)),
-        extra("s_thickness", "厚さ (全部分共通)", { step: "any", placeholder: "部分別", title: "空欄のときは、部分ごとにひな形の厚さを使います" }),
-        extra("s_hooks", `掛け具の個数 (片側、${p.hook_pitch} mm 間隔)`, { step: "1", min: "0" })]),
+      section("寸法 (mm)", [...main].map(([key, text]) => key === "*thickness" ? thickness(text) : row(itemOf(key), text))),
       el("details", { open }, el("summary", { id: "more" }), ...groups));
     syncSimple();
   } else $("form").replaceChildren(...groups);
@@ -279,7 +248,7 @@ function showPreset(p) {
 $("form").addEventListener("keydown", e => {
   if (e.target.type !== "number" || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
   e.preventDefault();
-  const step = (e.shiftKey && e.target.id !== "s_hooks" ? 0.1 : 1) * (e.key === "ArrowUp" ? 1 : -1);
+  const step = (e.shiftKey && e.target.id !== "p_hook_count" ? 0.1 : 1) * (e.key === "ArrowUp" ? 1 : -1);
   e.target.value = +((+e.target.value || 0) + step).toFixed(4);
   edited(e.target);
 });
@@ -288,7 +257,7 @@ $("form").addEventListener("input", e => edited(e.target));
 $("preset").addEventListener("change", e => showPreset(presets[e.target.value]));
 $("reset").addEventListener("click", () => {
   for (const it of items()) inputOf(it).value = format(it.kind, it.value);
-  simpleError = ""; auto = {};
+  auto = {};
   if (preset.simple) syncSimple();
   changed();
 });
@@ -309,7 +278,7 @@ function setReady(ok) {
 function fail(message) {
   $("error").textContent = message;
   const details = $("form").querySelector("details");
-  if (details && !details.open && !simpleError)
+  if (details && !details.open && !/奥行きが足りません|hook_count/.test(message))
     $("error").append(el("button", { type: "button", textContent: "詳細パラメータを表示", onclick: e => { details.open = true; e.target.remove(); } }));
   $("error").hidden = false;
   $("canvas").classList.add("stale");
