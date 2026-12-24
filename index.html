@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CAD 生成</title>
+<style>
+:root { --bg:#fff; --panel:#f5f6f7; --line:#d5d9dd; --text:#1d2329; --sub:#5d6771; --accent:#0b62a8; --changed:#fff3cf; --err:#a51d1d; --errbg:#fdecec; --view:#e9edf0; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#1b1f23; --panel:#23282d; --line:#3b434b; --text:#e6e9ec; --sub:#9ea8b2; --accent:#6db3ec; --changed:#4a3f1c; --err:#ffb4b4; --errbg:#4a2323; --view:#14171a; }
+}
+* { box-sizing:border-box; }
+body { margin:0; height:100vh; display:grid; grid-template-columns:380px 1fr; font:14px/1.5 "Yu Gothic UI","Hiragino Sans",Meiryo,sans-serif; color:var(--text); background:var(--bg); }
+aside { display:flex; flex-direction:column; min-height:0; background:var(--panel); border-right:1px solid var(--line); }
+.top, .bottom { padding:14px 16px; display:grid; gap:10px; }
+.top { border-bottom:1px solid var(--line); } .bottom { border-top:1px solid var(--line); }
+form { flex:1; overflow-y:auto; padding:0 16px 16px; }
+h2 { font-size:14px; margin:18px 0 6px; }
+.row { display:grid; grid-template-columns:1fr 104px; gap:10px; align-items:center; padding:4px 0; }
+.row.wide { grid-template-columns:1fr; gap:3px; }
+.row span { display:block; } .key { color:var(--sub); font:12px Consolas,monospace; }
+input, select, textarea, button { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:4px; padding:5px 8px; width:100%; }
+input[type=number] { text-align:right; } textarea { resize:vertical; }
+.changed { background:var(--changed); }
+:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+button { cursor:pointer; } button:disabled { opacity:.45; cursor:default; }
+.primary { background:var(--accent); border-color:var(--accent); color:var(--bg); font-weight:600; }
+.buttons { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+.field { display:grid; grid-template-columns:84px 1fr; align-items:center; }
+main { position:relative; min-width:0; min-height:0; background:var(--view); }
+canvas { position:absolute; inset:0; width:100%; height:100%; touch-action:none; cursor:grab; }
+canvas.stale { opacity:.3; }
+.views { position:absolute; top:12px; right:12px; display:flex; gap:6px; } .views button { width:auto; }
+#info { position:absolute; left:16px; top:14px; pointer-events:none; font-variant-numeric:tabular-nums; }
+#error { position:absolute; left:16px; right:16px; bottom:16px; padding:10px 14px; border-radius:4px; background:var(--errbg); color:var(--err); white-space:pre-wrap; }
+#axes { position:absolute; right:12px; bottom:12px; width:90px; height:90px; pointer-events:none; font-size:12px; }
+[hidden] { display:none !important; }
+@media (max-width:760px) { body { height:auto; grid-template-columns:1fr; grid-template-rows:55vh auto; } main { order:-1; } aside { border:0; } }
+</style>
+</head>
+<body>
+<aside>
+  <div class="top">
+    <label class="field">ひな形<select id="preset"></select></label>
+    <button id="reset" type="button" disabled>変更をすべて元に戻す</button>
+  </div>
+  <form id="form" autocomplete="off"></form>
+  <div class="bottom">
+    <label class="field">ファイル名<input id="name" maxlength="80"></label>
+    <div class="buttons">
+      <button type="button" class="primary" data-format="step">STEP</button>
+      <button type="button" data-format="stl">STL</button>
+      <button type="button" data-format="toml" title="今の寸法を保存。params/ に置くとひな形になります">寸法 (TOML)</button>
+    </div>
+  </div>
+</aside>
+<main>
+  <canvas id="canvas" aria-label="形状のプレビュー"></canvas>
+  <div id="info" role="status"></div>
+  <div class="views">
+    <button type="button" data-view="0.6,0.45">斜め</button>
+    <button type="button" data-view="0,0">正面</button>
+    <button type="button" data-view="1.5708,0">横</button>
+    <button type="button" data-view="0,1.5708">上</button>
+    <button type="button" data-view="0.6,-0.45">下から</button>
+  </div>
+  <svg id="axes" viewBox="-45 -45 90 90"></svg>
+  <div id="error" role="alert" hidden></div>
+</main>
+
+<style>
+#gate { position:fixed; inset:0; z-index:10; display:grid; place-items:center; background:var(--view); padding:16px; }
+#gate form { flex:none; width:min(360px,100%); padding:24px; display:grid; gap:12px; background:var(--bg); border:1px solid var(--line); border-radius:6px; }
+#gate h1 { font-size:18px; margin:0; } #gate p { margin:0; color:var(--sub); } #gate p.bad { color:var(--err); }
+#gate .keep { display:flex; gap:8px; align-items:center; } #gate .keep input { width:auto; }
+</style>
+<div id="gate"><form>
+  <h1>CAD 生成</h1>
+  <label>合言葉<input type="password" id="pass" autocomplete="current-password" required autofocus></label>
+  <label class="keep"><input type="checkbox" id="keep">このブラウザで合言葉を覚える</label>
+  <button class="primary">開く</button>
+  <p id="gateText" role="status">初回は約60 MBを読み込むため、少し時間がかかります。</p>
+</form></div>
+<script>
+window.backend = (() => {
+  const gate = document.getElementById("gate"), form = gate.querySelector("form"), pass = document.getElementById("pass");
+  const button = form.querySelector("button"), text = document.getElementById("gateText"), STORE = "cad_site_password";
+  const say = (message, bad = false) => { text.textContent = message; text.className = bad ? "bad" : ""; };
+  const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  const waiting = new Map();
+  let worker, count = 0, opened;
+  const ready = new Promise(resolve => opened = resolve);
+
+  async function unlock(password) {
+    const box = await (await fetch("data.enc", { cache: "no-cache" })).json();
+    const raw = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
+    const key = await crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: bytes(box.salt), iterations: box.rounds },
+      raw, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    try { return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes(box.nonce) }, key, bytes(box.data)))); }
+    catch { return null; }
+  }
+  function start(files) {
+    worker = new Worker("worker.js", { type: "module" });
+    worker.onmessage = ({ data }) => {
+      if (data.status) say(data.status);
+      else if (data.ready) { gate.remove(); opened(); }
+      else if (data.fatal) { say("準備に失敗しました。通信を確認して再読み込みしてください。\n" + data.fatal, true); button.disabled = false; worker.terminate(); }
+      else { waiting.get(data.id)(new Response(data.bytes, { status: data.status_code, headers: data.headers })); waiting.delete(data.id); }
+    };
+    worker.onerror = () => { say("準備に失敗しました。通信を確認して再読み込みしてください。", true); button.disabled = false; };
+    worker.postMessage({ files });
+  }
+  async function open(password) {
+    button.disabled = true; say("確認しています…");
+    try {
+      const files = await unlock(password);
+      if (files) {
+        if (document.getElementById("keep").checked) localStorage.setItem(STORE, password);
+        return start(files);
+      }
+      localStorage.removeItem(STORE); say("合言葉が違います。", true);
+    } catch (err) { say("読み込めませんでした: " + err.message, true); }
+    button.disabled = false;
+  }
+  form.addEventListener("submit", e => { e.preventDefault(); open(pass.value.trim()); });
+  const saved = localStorage.getItem(STORE);
+  if (saved) { document.getElementById("keep").checked = true; open(saved); }
+
+  return async (path, body) => {
+    await ready;
+    return new Promise(resolve => { waiting.set(++count, resolve); worker.postMessage({ id: count, path, body }); });
+  };
+})();
+</script>
+
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+let presets = [], preset = null, busy = false, dirty = false, ready = false, fitNext = true;
+
+// ---------------------------------------------------------------- 入力欄
+const format = (kind, v) => kind === "holes" ? v.map(h => h.join(", ")).join("\n") : kind === "list" ? v.join(", ") : String(v ?? "");
+const numbers = text => text.split(/[,、，\s]+/).filter(Boolean).map(Number);
+
+function readItem(input, it) {
+  const text = input.value.normalize("NFKC").trim();
+  if (it.kind === "number") {
+    if (text === "" || !Number.isFinite(+text)) throw Error(`${it.key} に数値を入れてください。`);
+    return +text;
+  }
+  if (it.kind === "list") {
+    const v = numbers(text);
+    if (!v.every(Number.isFinite)) throw Error(`${it.key} は数値をカンマで区切って入れてください。`);
+    return v;
+  }
+  const rows = text.split("\n").filter(s => s.trim()).map(numbers);
+  if (!rows.every(r => r.length === 3 && r.every(Number.isFinite))) throw Error(`${it.key} は1行に「x, y, 直径」の3つを入れてください。`);
+  return rows;
+}
+const items = () => preset.groups.flatMap(g => g.items);
+const inputOf = it => $("p_" + it.key);
+
+function readValues() {
+  const values = { model: preset.model };
+  for (const it of items()) values[it.key] = readItem(inputOf(it), it);
+  return values;
+}
+
+function markChanges() {
+  let any = false;
+  for (const it of items()) {
+    const changed = inputOf(it).value !== format(it.kind, it.value);
+    inputOf(it).classList.toggle("changed", changed);
+    any ||= changed;
+  }
+  $("reset").disabled = !any;
+}
+
+function showPreset(p) {
+  preset = p;
+  fitNext = true;
+  $("name").value = p.name;
+  $("form").replaceChildren(...p.groups.map(g => el("section", {}, el("h2", { textContent: g.title }), ...g.items.map(it => {
+    const id = "p_" + it.key, value = format(it.kind, it.value);
+    const input = it.kind === "holes" ? el("textarea", { id, value, rows: 2, placeholder: "x, y, 直径 (1行に1つ)" })
+      : it.kind === "list" ? el("input", { id, value, placeholder: "例: -10, 10 (空欄 = なし)" })
+      : el("input", { id, value, type: "number", step: "any" });
+    const label = it.kind === "holes" ? "追加の穴。1行に「x, y, 直径」(底板中央が原点)" : it.label;
+    return el("label", { className: "row" + (it.kind === "number" ? "" : " wide"), htmlFor: id },
+      el("span", {}, el("span", { textContent: label }), el("span", { className: "key", textContent: it.key })), input);
+  }))));
+  $("form").scrollTop = 0;
+  changed();
+}
+
+// 上下キーは 1 刻み、Shift で 0.1 刻み
+$("form").addEventListener("keydown", e => {
+  if (e.target.type !== "number" || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
+  e.preventDefault();
+  const step = (e.shiftKey ? 0.1 : 1) * (e.key === "ArrowUp" ? 1 : -1);
+  e.target.value = +((+e.target.value || 0) + step).toFixed(4);
+  changed();
+});
+$("form").addEventListener("submit", e => e.preventDefault());
+$("form").addEventListener("input", () => changed());
+$("preset").addEventListener("change", e => showPreset(presets[e.target.value]));
+$("reset").addEventListener("click", () => { for (const it of items()) inputOf(it).value = format(it.kind, it.value); changed(); });
+
+// ---------------------------------------------------------------- サーバとのやりとり
+let timer;
+function changed() {
+  markChanges();
+  setReady(false);
+  dirty = true;
+  clearTimeout(timer);
+  timer = setTimeout(update, 300);
+}
+function setReady(ok) {
+  ready = ok;
+  document.querySelectorAll("[data-format]").forEach(b => b.disabled = !ok);
+}
+function fail(message) {
+  $("error").textContent = message;
+  $("error").hidden = false;
+  $("canvas").classList.add("stale");
+  $("info").textContent = "";
+}
+// Web サイト版では window.backend がブラウザ内の Python を呼ぶ
+const send = window.backend || ((url, body) => fetch(url, body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+async function post(url, body) {
+  let res;
+  try {
+    res = await send(url, body);
+  } catch { throw Error("サーバに接続できません。cad_app.py が動いているか確認してください。"); }
+  if (!res.ok) throw Error((await res.json()).error);
+  return res;
+}
+async function update() {
+  if (busy) return;           // 終わったら最新の値でもう一度呼ばれる
+  busy = true; dirty = false;
+  $("info").textContent = "作成中…";
+  try {
+    const res = await post("/api/preview", { values: readValues() });
+    const mesh = parseStl(await res.arrayBuffer()), info = JSON.parse(res.headers.get("X-Info"));
+    if (!dirty) {
+      viewer.show(mesh, fitNext);
+      fitNext = false;
+      $("error").hidden = true;
+      $("canvas").classList.remove("stale");
+      $("info").textContent = `外形 ${info.size.map(v => v.toFixed(1)).join(" × ")} mm　体積 ${info.volume.toFixed(2)} cm³`;
+      setReady(true);
+    }
+  } catch (err) { if (!dirty) fail(err.message); }
+  busy = false;
+  if (dirty) { clearTimeout(timer); timer = setTimeout(update, 50); }
+}
+document.querySelectorAll("[data-format]").forEach(b => b.addEventListener("click", async () => {
+  const name = $("name").value.replace(/[\\/:*?"<>|]/g, "_").replace(/^[ .]+|[ .]+$/g, "") || "part";
+  b.disabled = true;
+  try {
+    const res = await post("/api/download", { values: readValues(), name, preset: preset.name, format: b.dataset.format });
+    const url = URL.createObjectURL(await res.blob());
+    el("a", { href: url, download: `${name}.${b.dataset.format}` }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch (err) { fail(err.message); }
+  b.disabled = !ready;
+}));
+
+// ---------------------------------------------------------------- 3D 表示
+function parseStl(buf) {
+  const view = new DataView(buf), n = view.getUint32(80, true);
+  if (buf.byteLength !== 84 + 50 * n) throw Error("STL を読めませんでした。");
+  const pos = new Float32Array(n * 9), nor = new Float32Array(n * 9), face = new Float32Array(n * 3);
+  const verts = new Map(), edges = new Map(), ids = new Int32Array(n * 3), around = [];
+  for (let t = 0; t < n; t++) {
+    for (let i = 0; i < 9; i++) pos[t * 9 + i] = view.getFloat32(84 + 50 * t + 12 + 4 * i, true);
+    const p = pos.subarray(t * 9, t * 9 + 9);
+    const a = [p[3] - p[0], p[4] - p[1], p[5] - p[2]], b = [p[6] - p[0], p[7] - p[1], p[8] - p[2]];
+    const c = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], len = Math.hypot(...c) || 1;
+    for (let i = 0; i < 3; i++) face[t * 3 + i] = c[i] / len;
+    for (let k = 0; k < 3; k++) {
+      const key = [0, 1, 2].map(i => Math.round(p[k * 3 + i] * 1e4)).join();
+      if (!verts.has(key)) { verts.set(key, around.length); around.push([]); }
+      ids[t * 3 + k] = verts.get(key);
+      around[ids[t * 3 + k]].push(t);
+    }
+  }
+  const dot = (s, t) => face[s * 3] * face[t * 3] + face[s * 3 + 1] * face[t * 3 + 1] + face[s * 3 + 2] * face[t * 3 + 2];
+  const lines = [];
+  for (let t = 0; t < n; t++) for (let k = 0; k < 3; k++) {
+    const m = [0, 0, 0];  // 角度の近い面どうしだけ法線を平均し、曲面をなめらかに見せる
+    for (const s of around[ids[t * 3 + k]]) if (dot(s, t) > 0.86) for (let i = 0; i < 3; i++) m[i] += face[s * 3 + i];
+    nor.set(m, t * 9 + k * 3);
+    const u = ids[t * 3 + k], v = ids[t * 3 + (k + 1) % 3], key = u < v ? `${u},${v}` : `${v},${u}`;
+    if (!edges.has(key)) edges.set(key, t);
+    else if (dot(edges.get(key), t) < 0.86) {
+      const p = t * 9 + k * 3, q = t * 9 + (k + 1) % 3 * 3;
+      lines.push(pos[p], pos[p + 1], pos[p + 2], pos[q], pos[q + 1], pos[q + 2]);
+    }
+  }
+  return { pos, nor, lines: new Float32Array(lines) };
+}
+
+const viewer = (() => {
+  const canvas = $("canvas"), gl = canvas.getContext("webgl", { antialias: true, alpha: true });
+  if (!gl) return { show() {}, draw() {} };
+  const shader = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, shader(gl.VERTEX_SHADER, `
+    attribute vec3 pos, nor; uniform mat3 rot; uniform vec3 center; uniform vec2 scale, pan; uniform float depth, bias; varying vec3 n;
+    void main() { vec3 v = rot * (pos - center); n = rot * nor; gl_Position = vec4(v.xy * scale + pan, -v.z * depth - bias, 1.0); }`));
+  gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, `
+    precision mediump float; varying vec3 n; uniform bool line;
+    void main() {
+      if (line) { gl_FragColor = vec4(0.12, 0.17, 0.22, 1.0); return; }
+      vec3 m = normalize(n);
+      float l = 0.42 + 0.45 * max(dot(m, normalize(vec3(-0.4, 0.6, 0.8))), 0.0) + 0.16 * max(dot(m, normalize(vec3(0.8, -0.1, 0.4))), 0.0);
+      gl_FragColor = vec4(vec3(0.62, 0.74, 0.84) * l * 1.1, 1.0);
+    }`));
+  gl.linkProgram(prog); gl.useProgram(prog); gl.enable(gl.DEPTH_TEST);
+  const U = n => gl.getUniformLocation(prog, n), A = n => gl.getAttribLocation(prog, n);
+  const buf = { pos: gl.createBuffer(), nor: gl.createBuffer(), lines: gl.createBuffer() };
+  let mesh, yaw = 0.6, pitch = 0.45, zoom = 1, pan = [0, 0], center = [0, 0, 0], radius = 1;
+
+  function basis() {
+    const [cy, sy, cp, sp] = [Math.cos(yaw), Math.sin(yaw), Math.cos(pitch), Math.sin(pitch)];
+    return [[cy, sy, 0], [-sy * sp, cy * sp, cp], [sy * cp, -cy * cp, sp]];  // 画面の右 / 上 / 手前
+  }
+  function draw() {
+    if (!mesh) return;
+    const ratio = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+    if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) { canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio); }
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    const [r, u, f] = basis(), s = zoom * 0.85 * Math.min(w, h) / radius;
+    gl.uniformMatrix3fv(U("rot"), false, [r[0], u[0], f[0], r[1], u[1], f[1], r[2], u[2], f[2]]);
+    gl.uniform3fv(U("center"), center);
+    gl.uniform2f(U("scale"), s / w, s / h);
+    gl.uniform2f(U("pan"), 2 * pan[0] / w, -2 * pan[1] / h);
+    gl.uniform1f(U("depth"), 0.25 / radius);
+    const bind = (b, name) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(A(name)); gl.vertexAttribPointer(A(name), 3, gl.FLOAT, false, 0, 0); };
+    gl.uniform1i(U("line"), 0); gl.uniform1f(U("bias"), 0);
+    bind(buf.pos, "pos"); bind(buf.nor, "nor");
+    gl.drawArrays(gl.TRIANGLES, 0, mesh.pos.length / 3);
+    gl.disableVertexAttribArray(A("nor"));
+    gl.uniform1i(U("line"), 1); gl.uniform1f(U("bias"), 0.0008);
+    bind(buf.lines, "pos");
+    gl.drawArrays(gl.LINES, 0, mesh.lines.length / 3);
+    $("axes").innerHTML = ["#d23c3c", "#2f9a4a", "#3a78d8"].map((color, i) => {
+      const x = r[i], y = -u[i];
+      return `<line x2="${x * 28}" y2="${y * 28}" stroke="${color}" stroke-width="2.5"/><text x="${x * 37}" y="${y * 37 + 4}" fill="${color}" text-anchor="middle">${"xyz"[i]}</text>`;
+    }).join("");
+  }
+  function show(m, fit) {
+    mesh = m;
+    for (const k of ["pos", "nor", "lines"]) { gl.bindBuffer(gl.ARRAY_BUFFER, buf[k]); gl.bufferData(gl.ARRAY_BUFFER, m[k], gl.DYNAMIC_DRAW); }
+    const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+    m.pos.forEach((v, i) => { lo[i % 3] = Math.min(lo[i % 3], v); hi[i % 3] = Math.max(hi[i % 3], v); });
+    const old = radius;
+    center = lo.map((v, i) => (v + hi[i]) / 2);
+    radius = Math.hypot(...hi.map((v, i) => v - lo[i])) / 2;
+    if (fit) { zoom = 1; pan = [0, 0]; } else zoom *= radius / old;  // 寸法を変えたときは縮尺を保つ
+    draw();
+  }
+  const pointers = new Map();
+  canvas.addEventListener("pointerdown", e => { canvas.setPointerCapture(e.pointerId); pointers.set(e.pointerId, [e.clientX, e.clientY]); });
+  for (const type of ["pointerup", "pointercancel"]) canvas.addEventListener(type, e => pointers.delete(e.pointerId));
+  canvas.addEventListener("pointermove", e => {
+    const last = pointers.get(e.pointerId);
+    if (!last) return;
+    const dx = e.clientX - last[0], dy = e.clientY - last[1];
+    pointers.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pointers.size > 1) { pan[0] += dx / 2; pan[1] += dy / 2; }
+    else if (e.buttons & 6 || e.shiftKey) { pan[0] += dx; pan[1] += dy; }
+    else { yaw -= dx * 0.01; pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitch + dy * 0.01)); }
+    draw();
+  });
+  canvas.addEventListener("contextmenu", e => e.preventDefault());
+  canvas.addEventListener("wheel", e => { e.preventDefault(); zoom = Math.max(0.1, Math.min(50, zoom * Math.exp(-e.deltaY * 0.001))); draw(); }, { passive: false });
+  document.querySelectorAll("[data-view]").forEach(b => b.addEventListener("click", () => {
+    [yaw, pitch] = b.dataset.view.split(",").map(Number); zoom = 1; pan = [0, 0]; draw();
+  }));
+  new ResizeObserver(draw).observe(canvas);
+  return { show, draw };
+})();
+
+(async () => {
+  setReady(false);
+  const data = await (await send("/api/presets")).json();
+  presets = data.presets;
+  $("preset").replaceChildren(...presets.map((p, i) => el("option", { value: i, textContent: p.name })));
+  if (data.errors.length) alert("読めないひな形があります。\n" + data.errors.join("\n"));
+  if (presets.length) showPreset(presets[0]); else fail("params/ に .toml ファイルがありません。");
+})();
+</script>
+</body>
+</html>
